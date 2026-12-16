@@ -166,6 +166,39 @@ function validate_mail_domain() {
     assert_file_exist $HOMEDIR/$user/conf/mail/$domain/passwd
 }
 
+function validate_mail_account_path() {
+    local user=$1
+    local domain=$2
+    local domain_idn=$3
+    local account=$4
+
+    local passwd="$HOMEDIR/$user/conf/mail/$domain/passwd"
+    local accounts="$HOMEDIR/$user/conf/mail/$domain/accounts"
+    local mailbox="$HOMEDIR/$user/mail/$domain_idn/$account"
+
+    assert_dir_exist "$mailbox"
+
+    local dovecot_version="$(dovecot --version | cut -f -2 -d .)"
+    if [[ "$dovecot_version" = "2.4" ]]; then
+        run grep "^$account:" "$passwd"
+        assert_success
+        assert_output --partial ":$mailbox:"
+        run grep "^$account:" "$accounts"
+        assert_success
+        assert_output --partial ":$mailbox"
+    else
+        run grep "^$account:" "$passwd"
+        assert_success
+        assert_output --partial ":$HOMEDIR/$user:"
+    fi
+
+    # The UTF-8 domain must never end up in the mailbox path
+    if [ "$domain" != "$domain_idn" ]; then
+        run grep -F "$HOMEDIR/$user/mail/$domain/" "$passwd" "$accounts"
+        assert_failure
+    fi
+}
+
 function validate_webmail_domain() {
     local user=$1
     local domain=$2
@@ -1280,6 +1313,14 @@ function stats_ordinary_login() {
     validate_web_domain $user $domain 'This site is currently suspended'
 	validate_web_domain $user $domain 'This site is currently suspended' 'php-test.php'
 	rm $HOMEDIR/$user/web/$domain/public_html/php-test.php
+
+    # The suspension page is sent with 503 and Retry-After, so it is not indexed
+    local domain_ip=$(get_real_ip "$(get_object_value 'web' 'DOMAIN' "$domain" '$IP')")
+    run curl --silent --show-error --include --resolve "${domain}:80:${domain_ip}" "http://${domain}/some/page"
+    assert_success
+    assert_output --partial '503 Service'
+    assert_output --partial 'Retry-After: 86400'
+    assert_output --partial 'This site is currently suspended'
 }
 
 @test "WEB: Unsuspend web domain" {
@@ -2904,6 +2945,65 @@ function delete_http3_firewall_rules() {
     run grep "RECORD='k2._domainkey'" "${HESTIA}/data/users/${user}/dns/${domain}.conf"
     assert_success
     assert_output --partial "RECORD='k2._domainkey' TYPE='TXT'"
+}
+
+@test "MAIL: Add IDN domain bløst.рф" {
+    run v-add-mail-domain $user bløst.рф
+    assert_success
+    refute_output
+
+    assert_dir_exist $HOMEDIR/$user/mail/xn--blst-hra.xn--p1ai
+}
+
+@test "MAIL: Add account on IDN domain uses punycode mailbox path" {
+    run v-add-mail-account $user bløst.рф test "$userpass2"
+    assert_success
+    refute_output
+
+    validate_mail_account_path $user bløst.рф xn--blst-hra.xn--p1ai test
+}
+
+@test "MAIL: Change account password on IDN domain keeps punycode mailbox path" {
+    run v-change-mail-account-password $user bløst.рф test "$userpass1"
+    assert_success
+    refute_output
+
+    validate_mail_account_path $user bløst.рф xn--blst-hra.xn--p1ai test
+}
+
+@test "MAIL: Change account quota on IDN domain keeps punycode mailbox path" {
+    run v-change-mail-account-quota $user bløst.рф test 200
+    assert_success
+    refute_output
+
+    validate_mail_account_path $user bløst.рф xn--blst-hra.xn--p1ai test
+    assert_file_contains $HOMEDIR/$user/conf/mail/bløst.рф/passwd ":200:"
+}
+
+@test "MAIL: Suspend and unsuspend account on IDN domain keeps punycode mailbox path" {
+    run v-suspend-mail-account $user bløst.рф test
+    assert_success
+    refute_output
+
+    run v-unsuspend-mail-account $user bløst.рф test
+    assert_success
+    refute_output
+
+    validate_mail_account_path $user bløst.рф xn--blst-hra.xn--p1ai test
+}
+
+@test "MAIL: Rebuild IDN domain keeps punycode mailbox path" {
+    run v-rebuild-mail-domain $user bløst.рф
+    assert_success
+    refute_output
+
+    validate_mail_account_path $user bløst.рф xn--blst-hra.xn--p1ai test
+}
+
+@test "MAIL: Delete IDN domain bløst.рф" {
+    run v-delete-mail-domain $user bløst.рф
+    assert_success
+    refute_output
 }
 
 
